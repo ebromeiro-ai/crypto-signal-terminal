@@ -85,7 +85,7 @@ def load_signals(symbol: str) -> pd.DataFrame:
         f"{supabase_url}/rest/v1/crypto_signals",
         headers={
             "apikey": anon_key,
-            "Authorization": f"Bearer {anon_key}",
+    
         },
         params={
             "select": (
