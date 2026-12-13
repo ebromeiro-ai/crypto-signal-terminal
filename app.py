@@ -1,8 +1,7 @@
 import pandas as pd
-import plotly.graph_objects as go
-from plotly.subplots import make_subplots
 import requests
 import streamlit as st
+from streamlit_lightweight_charts import renderLightweightCharts
 
 st.set_page_config(
     page_title="QUANTUM DESK // Institutional Crypto Terminal",
@@ -81,7 +80,7 @@ st.markdown(
     }
     .kpi-value {
         font-family: 'JetBrains Mono', monospace;
-        font-size: 1.32rem;
+        font-size: 1.30rem;
         font-weight: 700;
         color: #F8FAFC;
     }
@@ -109,9 +108,6 @@ st.markdown(
         color: #94A3B8;
         margin-top: 4px;
     }
-    .sig-buy { color: #10B981; font-weight: 700; }
-    .sig-sell { color: #EF4444; font-weight: 700; }
-    .sig-neu { color: #F59E0B; font-weight: 700; }
     </style>
     """,
     unsafe_allow_html=True,
@@ -192,29 +188,21 @@ def load_institutional_ohlcv(kraken_pair: str) -> pd.DataFrame:
         payload["result"][result_key],
         columns=["time", "open", "high", "low", "close", "vwap", "volume", "count"],
     )
+    df["time"] = df["time"].astype(int)
     df["candle_time"] = pd.to_datetime(df["time"], unit="s", utc=True)
     for col in ["open", "high", "low", "close", "vwap", "volume"]:
         df[col] = df[col].astype(float)
-    df = df.sort_values("candle_time").reset_index(drop=True)
+    df = df.sort_values("time").drop_duplicates(subset=["time"]).reset_index(drop=True)
 
-    # Médias Institucionais & Bandas de Bollinger
+    # Médias Institucionais
     df["ema_9"] = df["close"].ewm(span=9, adjust=False).mean()
     df["ema_21"] = df["close"].ewm(span=21, adjust=False).mean()
     df["ema_50"] = df["close"].ewm(span=50, adjust=False).mean()
-    df["bb_mid"] = df["close"].rolling(20).mean()
-    bb_std = df["close"].rolling(20).std()
-    df["bb_upper"] = df["bb_mid"] + 2 * bb_std
-    df["bb_lower"] = df["bb_mid"] - 2 * bb_std
 
-    # RSI 14 & MACD (12, 26, 9)
+    # RSI 14
     df["rsi_14"] = compute_rsi(df["close"], 14)
-    ema12 = df["close"].ewm(span=12, adjust=False).mean()
-    ema26 = df["close"].ewm(span=26, adjust=False).mean()
-    df["macd"] = ema12 - ema26
-    df["macd_signal"] = df["macd"].ewm(span=9, adjust=False).mean()
-    df["macd_hist"] = df["macd"] - df["macd_signal"]
 
-    # ATR 14 (Volatilidade Institucional)
+    # ATR 14
     tr1 = df["high"] - df["low"]
     tr2 = (df["high"] - df["close"].shift(1)).abs()
     tr3 = (df["low"] - df["close"].shift(1)).abs()
@@ -229,7 +217,7 @@ def load_institutional_ohlcv(kraken_pair: str) -> pd.DataFrame:
 
     df["signal"] = df.apply(classify, axis=1)
     df["signal_flip"] = df["signal"].where(df["signal"] != df["signal"].shift(1), None)
-    return df.tail(160).reset_index(drop=True)
+    return df.tail(220).reset_index(drop=True)
 
 
 @st.cache_data(ttl=120)
@@ -267,8 +255,6 @@ selected_label = st.sidebar.selectbox("Ativo Principal", list(ASSETS.keys()))
 symbol, kraken_pair = ASSETS[selected_label]
 
 tz_choice = st.sidebar.radio("Fuso Horário", ["Brasília (BRT)", "UTC"], horizontal=True)
-candles_view = st.sidebar.slider("Janela de Candles (1H)", min_value=30, max_value=160, value=80)
-oscillator_mode = st.sidebar.selectbox("Oscilador Inferior", ["RSI (14) + Bandas", "MACD (12, 26, 9)"])
 
 st.sidebar.markdown("---")
 st.sidebar.markdown("### 🎯 NÍVEIS OPERACIONAIS & EXPANSÃO")
@@ -285,7 +271,6 @@ st.sidebar.markdown("---")
 st.sidebar.markdown("### 📊 OVERLAYS TÉCNICOS")
 show_ema50 = st.sidebar.checkbox("EMA 50 (Tendência Macro)", value=True)
 show_vwap = st.sidebar.checkbox("VWAP Kraken (Liquidez)", value=True)
-show_bb = st.sidebar.checkbox("Bandas de Bollinger (20, 2)", value=False)
 show_flips = st.sidebar.checkbox("Setas de Virada de Regime", value=True)
 
 st.sidebar.markdown("---")
@@ -302,16 +287,12 @@ if st.sidebar.button("🔄 Sincronizar Terminal", use_container_width=True):
 df_full = load_institutional_ohlcv(kraken_pair)
 df_db = load_supabase_signals(symbol, limit=5)
 
-df = df_full.tail(candles_view).copy()
-if tz_choice == "Brasília (BRT)":
-    df["display_time"] = df["candle_time"].dt.tz_convert("America/Sao_Paulo")
-    tz_tag = "BRT"
-else:
-    df["display_time"] = df["candle_time"]
-    tz_tag = "UTC"
+# Ajuste de timestamp para exibição em BRT (-3h) ou UTC no TradingView Engine
+tz_offset_sec = -3 * 3600 if tz_choice == "Brasília (BRT)" else 0
+df_full["chart_time"] = df_full["time"] + tz_offset_sec
 
-latest = df.iloc[-1]
-prev = df.iloc[-2]
+latest = df_full.iloc[-1]
+prev = df_full.iloc[-2]
 current_price = float(latest["close"])
 delta_1h = (current_price - float(prev["close"])) / float(prev["close"]) * 100
 db_status = f"SUPABASE SYNC: {len(df_db)} REGISTROS" if not df_db.empty else "FEED DIRETO KRAKEN"
@@ -336,7 +317,7 @@ else:
 
 sl_dist = sl_mult * atr_ref
 tp_dist = tp_mult * atr_ref
-exp_dist = exp_mult * atr_ref  # Projeção de Expansão (ex: ~161.8% do alvo)
+exp_dist = exp_mult * atr_ref
 
 if is_short:
     sl_price = entry_price + sl_dist
@@ -364,8 +345,8 @@ st.markdown(
     f"""
     <div class="inst-header">
         <div>
-            <div class="inst-title">QUANTUM DESK // TERMINAL INSTITUCIONAL CRIPTO</div>
-            <div class="inst-sub">DICA DE ZOOM: ARRASTE NO GRÁFICO PARA APROXIMAR • SCROLL DO RATO PARA ZOOM • DUPLO CLIQUE PARA RESETAR</div>
+            <div class="inst-title">QUANTUM DESK // TRADINGVIEW ENGINE PRO</div>
+            <div class="inst-sub">MOTOR NATIVO WEBGL • SCROLL DO RATO PARA ZOOM • ARRASTAR PARA MOVER • ESCALA ELÁSTICA AUTOMÁTICA</div>
         </div>
         <div class="inst-badge">● LIVE FEED | {db_status}</div>
     </div>
@@ -373,8 +354,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# --- 6 CARDS KPI: PREÇO + ENTRADA + STOP LOSS + STOP GAIN + EXPANSÃO + PONTOS ATÉ PROJEÇÃO ---
-sig_class = "sig-sell" if is_short else "sig-buy"
+# --- 6 CARDS KPI ---
 delta_class = "kpi-delta-pos" if delta_1h >= 0 else "kpi-delta-neg"
 run_class = "kpi-delta-pos" if pts_since_entry >= 0 else "kpi-delta-neg"
 
@@ -394,7 +374,7 @@ with c2:
     st.markdown(
         f"""
         <div class="kpi-card">
-            <div class="kpi-label">PONTO DE ENTRADA ({side_label})</div>
+            <div class="kpi-label">ENTRADA ({side_label})</div>
             <div class="kpi-value" style="color:#38BDF8;">${entry_price:,.4f}</div>
             <div class="{run_class}">ANDOU: {pts_since_entry:+,.4f} pts</div>
         </div>
@@ -416,7 +396,7 @@ with c4:
     st.markdown(
         f"""
         <div class="kpi-card">
-            <div class="kpi-label">STOP GAIN (ALVO R:R 1:{rr_tp:.1f})</div>
+            <div class="kpi-label">STOP GAIN (R:R 1:{rr_tp:.1f})</div>
             <div class="kpi-value" style="color:#10B981;">${tp_price:,.4f}</div>
             <div class="kpi-delta-pos">FALTAM: {pts_to_tp:+,.4f} pts ({pct_to_tp:+.2f}%)</div>
         </div>
@@ -452,256 +432,228 @@ st.markdown("<div style='height: 10px;'></div>", unsafe_allow_html=True)
 
 # --- ABAS DO TERMINAL ---
 tab_chart, tab_scanner, tab_risk = st.tabs(
-    ["📈 GRÁFICO INSTITUCIONAL (ZOOM + PROJEÇÕES)", "📡 SCANNER MULTI-ATIVOS (15 CRIPTOS)", "🛡️ CALCULADORA DE RISCO & SIZING"]
+    ["📈 GRÁFICO TRADINGVIEW PRO (ZOOM NATIVO)", "📡 SCANNER MULTI-ATIVOS (15 CRIPTOS)", "🛡️ CALCULADORA DE RISCO & SIZING"]
 )
 
 with tab_chart:
-    fig = make_subplots(
-        rows=3,
-        cols=1,
-        shared_xaxes=True,
-        vertical_spacing=0.03,
-        row_heights=[0.64, 0.15, 0.21],
-    )
+    # Preparação das séries no formato nativo TradingView Lightweight Charts
+    candles_data = [
+        {
+            "time": int(row["chart_time"]),
+            "open": round(float(row["open"]), 4),
+            "high": round(float(row["high"]), 4),
+            "low": round(float(row["low"]), 4),
+            "close": round(float(row["close"]), 4),
+        }
+        for _, row in df_full.iterrows()
+    ]
 
-    # 1. Candlesticks OHLC
-    fig.add_trace(
-        go.Candlestick(
-            x=df["display_time"],
-            open=df["open"],
-            high=df["high"],
-            low=df["low"],
-            close=df["close"],
-            name="OHLC",
-            increasing_line_color="#10B981",
-            increasing_fillcolor="#10B981",
-            decreasing_line_color="#EF4444",
-            decreasing_fillcolor="#EF4444",
-        ),
-        row=1,
-        col=1,
-    )
+    ema9_data = [{"time": int(r["chart_time"]), "value": round(float(r["ema_9"]), 4)} for _, r in df_full.iterrows()]
+    ema21_data = [{"time": int(r["chart_time"]), "value": round(float(r["ema_21"]), 4)} for _, r in df_full.iterrows()]
+    ema50_data = [{"time": int(r["chart_time"]), "value": round(float(r["ema_50"]), 4)} for _, r in df_full.iterrows()]
+    vwap_data = [{"time": int(r["chart_time"]), "value": round(float(r["vwap"]), 4)} for _, r in df_full.iterrows()]
 
-    # Médias Móveis
-    fig.add_trace(
-        go.Scatter(x=df["display_time"], y=df["ema_9"], name="EMA 9", line=dict(color="#38BDF8", width=1.4)),
-        row=1,
-        col=1,
-    )
-    fig.add_trace(
-        go.Scatter(x=df["display_time"], y=df["ema_21"], name="EMA 21", line=dict(color="#F59E0B", width=1.4)),
-        row=1,
-        col=1,
-    )
-    if show_ema50:
-        fig.add_trace(
-            go.Scatter(x=df["display_time"], y=df["ema_50"], name="EMA 50", line=dict(color="#A855F7", width=1.5)),
-            row=1,
-            col=1,
-        )
-    if show_vwap:
-        fig.add_trace(
-            go.Scatter(
-                x=df["display_time"],
-                y=df["vwap"],
-                name="VWAP",
-                line=dict(color="#94A3B8", width=1.2, dash="dot"),
-            ),
-            row=1,
-            col=1,
-        )
-    if show_bb:
-        fig.add_trace(
-            go.Scatter(
-                x=df["display_time"],
-                y=df["bb_upper"],
-                name="BB Sup",
-                line=dict(color="rgba(148, 163, 184, 0.4)", width=1),
-            ),
-            row=1,
-            col=1,
-        )
-        fig.add_trace(
-            go.Scatter(
-                x=df["display_time"],
-                y=df["bb_lower"],
-                name="BB Inf",
-                fill="tonexty",
-                fillcolor="rgba(56, 189, 248, 0.05)",
-                line=dict(color="rgba(148, 163, 184, 0.4)", width=1),
-            ),
-            row=1,
-            col=1,
-        )
+    volume_data = [
+        {
+            "time": int(r["chart_time"]),
+            "value": round(float(r["volume"]), 4),
+            "color": "rgba(16, 185, 129, 0.45)" if r["close"] >= r["open"] else "rgba(239, 68, 68, 0.45)",
+        }
+        for _, r in df_full.iterrows()
+    ]
 
-    # --- LINHAS DE ENTRADA, STOP LOSS, STOP GAIN E EXPANSÃO NO GRÁFICO ---
+    rsi_data = [{"time": int(r["chart_time"]), "value": round(float(r["rsi_14"]), 2)} for _, r in df_full.iterrows()]
+
+    # Marcadores nativos nas viradas de sinal
+    markers = []
+    if show_flips:
+        for _, r in df_full.iterrows():
+            if r["signal_flip"] == "COMPRA":
+                markers.append(
+                    {
+                        "time": int(r["chart_time"]),
+                        "position": "belowBar",
+                        "color": "#10B981",
+                        "shape": "arrowUp",
+                        "text": "COMPRA",
+                    }
+                )
+            elif r["signal_flip"] == "VENDA":
+                markers.append(
+                    {
+                        "time": int(r["chart_time"]),
+                        "position": "aboveBar",
+                        "color": "#EF4444",
+                        "shape": "arrowDown",
+                        "text": "VENDA",
+                    }
+                )
+
+    # Linhas horizontais presas à régua de preços (Entrada, SL, TP, Expansão)
+    price_lines = []
     if show_trade_levels:
-        x_start = df["display_time"].iloc[0]
-        x_end = df["display_time"].iloc[-1]
-
-        levels = [
-            (
-                entry_price,
-                "#38BDF8",
-                "dash",
-                f"ENTRADA: ${entry_price:,.4f}",
-            ),
-            (
-                sl_price,
-                "#EF4444",
-                "dashdot",
-                f"STOP LOSS: ${sl_price:,.4f} (-{sl_dist:,.4f} pts)",
-            ),
-            (
-                tp_price,
-                "#10B981",
-                "dash",
-                f"STOP GAIN: ${tp_price:,.4f} ({pts_to_tp:+,.4f} pts restantes)",
-            ),
-            (
-                exp_price,
-                "#F59E0B",
-                "dot",
-                f"EXPANSÃO: ${exp_price:,.4f} ({pts_to_exp:+,.4f} pts até alvo)",
-            ),
+        price_lines = [
+            {
+                "price": round(entry_price, 4),
+                "color": "#38BDF8",
+                "lineWidth": 2,
+                "lineStyle": 2,
+                "axisLabelVisible": True,
+                "title": f"ENTRADA ({pts_since_entry:+.2f} pts)",
+            },
+            {
+                "price": round(sl_price, 4),
+                "color": "#EF4444",
+                "lineWidth": 2,
+                "lineStyle": 2,
+                "axisLabelVisible": True,
+                "title": f"STOP LOSS (-{sl_dist:.2f} pts)",
+            },
+            {
+                "price": round(tp_price, 4),
+                "color": "#10B981",
+                "lineWidth": 2,
+                "lineStyle": 2,
+                "axisLabelVisible": True,
+                "title": f"STOP GAIN ({pts_to_tp:+.2f} pts)",
+            },
+            {
+                "price": round(exp_price, 4),
+                "color": "#F59E0B",
+                "lineWidth": 2,
+                "lineStyle": 1,
+                "axisLabelVisible": True,
+                "title": f"EXPANSÃO ({pts_to_exp:+.2f} pts)",
+            },
         ]
 
-        for lvl_price, lvl_color, lvl_dash, lvl_label in levels:
-            fig.add_trace(
-                go.Scatter(
-                    x=[x_start, x_end],
-                    y=[lvl_price, lvl_price],
-                    mode="lines",
-                    name=lvl_label,
-                    line=dict(color=lvl_color, width=1.6, dash=lvl_dash),
-                ),
-                row=1,
-                col=1,
-            )
-            fig.add_annotation(
-                x=x_end,
-                y=lvl_price,
-                text=f"  {lvl_label}",
-                showarrow=False,
-                xanchor="left",
-                font=dict(color=lvl_color, size=10, family="JetBrains Mono"),
-                bgcolor="rgba(11, 14, 20, 0.85)",
-                row=1,
-                col=1,
-            )
+    # Séries do Painel 1 (Preço + Médias + Volume)
+    main_series = [
+        {
+            "type": "Candlestick",
+            "data": candles_data,
+            "options": {
+                "upColor": "#10B981",
+                "downColor": "#EF4444",
+                "borderVisible": False,
+                "wickUpColor": "#10B981",
+                "wickDownColor": "#EF4444",
+                "priceFormat": {"type": "price", "precision": 4, "minMove": 0.0001},
+            },
+            "markers": markers,
+            "priceLines": price_lines,
+        },
+        {
+            "type": "Line",
+            "data": ema9_data,
+            "options": {"color": "#38BDF8", "lineWidth": 2, "title": "EMA 9", "priceLineVisible": False},
+        },
+        {
+            "type": "Line",
+            "data": ema21_data,
+            "options": {"color": "#F59E0B", "lineWidth": 2, "title": "EMA 21", "priceLineVisible": False},
+        },
+    ]
 
-    # Setas apenas nas viradas de regime
-    if show_flips:
-        flips_buy = df[df["signal_flip"] == "COMPRA"]
-        flips_sell = df[df["signal_flip"] == "VENDA"]
-        fig.add_trace(
-            go.Scatter(
-                x=flips_buy["display_time"],
-                y=flips_buy["low"] * 0.996,
-                mode="markers+text",
-                text=["COMPRA"] * len(flips_buy),
-                textposition="bottom center",
-                textfont=dict(color="#10B981", size=10, family="JetBrains Mono"),
-                name="Gatilho COMPRA",
-                marker=dict(symbol="triangle-up", size=11, color="#10B981"),
-            ),
-            row=1,
-            col=1,
+    if show_ema50:
+        main_series.append(
+            {
+                "type": "Line",
+                "data": ema50_data,
+                "options": {"color": "#A855F7", "lineWidth": 2, "title": "EMA 50", "priceLineVisible": False},
+            }
         )
-        fig.add_trace(
-            go.Scatter(
-                x=flips_sell["display_time"],
-                y=flips_sell["high"] * 1.004,
-                mode="markers+text",
-                text=["VENDA"] * len(flips_sell),
-                textposition="top center",
-                textfont=dict(color="#EF4444", size=10, family="JetBrains Mono"),
-                name="Gatilho VENDA",
-                marker=dict(symbol="triangle-down", size=11, color="#EF4444"),
-            ),
-            row=1,
-            col=1,
+    if show_vwap:
+        main_series.append(
+            {
+                "type": "Line",
+                "data": vwap_data,
+                "options": {"color": "#94A3B8", "lineWidth": 1, "lineStyle": 2, "title": "VWAP", "priceLineVisible": False},
+            }
         )
 
-    # 2. Volume Direcional
-    vol_colors = ["#10B981" if c >= o else "#EF4444" for c, o in zip(df["close"], df["open"])]
-    fig.add_trace(
-        go.Bar(
-            x=df["display_time"],
-            y=df["volume"],
-            name="Volume",
-            marker_color=vol_colors,
-            opacity=0.75,
-        ),
-        row=2,
-        col=1,
+    main_series.append(
+        {
+            "type": "Histogram",
+            "data": volume_data,
+            "options": {
+                "priceFormat": {"type": "volume"},
+                "priceScaleId": "volume",
+                "scaleMargins": {"top": 0.82, "bottom": 0},
+            },
+        }
     )
 
-    # 3. Oscilador Inferior (RSI ou MACD)
-    if oscillator_mode == "RSI (14) + Bandas":
-        fig.add_trace(
-            go.Scatter(
-                x=df["display_time"],
-                y=df["rsi_14"],
-                name="RSI 14",
-                line=dict(color="#38BDF8", width=1.8),
-            ),
-            row=3,
-            col=1,
-        )
-        fig.add_hline(y=70, line_dash="dash", line_color="rgba(239,68,68,0.6)", row=3, col=1)
-        fig.add_hline(y=30, line_dash="dash", line_color="rgba(16,185,129,0.6)", row=3, col=1)
-        fig.update_yaxes(title_text="RSI (14)", range=[0, 100], row=3, col=1)
-    else:
-        hist_colors = ["#10B981" if h >= 0 else "#EF4444" for h in df["macd_hist"]]
-        fig.add_trace(
-            go.Bar(x=df["display_time"], y=df["macd_hist"], name="Hist MACD", marker_color=hist_colors, opacity=0.7),
-            row=3,
-            col=1,
-        )
-        fig.add_trace(
-            go.Scatter(x=df["display_time"], y=df["macd"], name="MACD", line=dict(color="#38BDF8", width=1.5)),
-            row=3,
-            col=1,
-        )
-        fig.add_trace(
-            go.Scatter(x=df["display_time"], y=df["macd_signal"], name="Sinal MACD", line=dict(color="#F59E0B", width=1.5)),
-            row=3,
-            col=1,
-        )
-        fig.update_yaxes(title_text="MACD", row=3, col=1)
+    # Painel 2 (RSI 14 sincronizado)
+    rsi_series = [
+        {
+            "type": "Line",
+            "data": rsi_data,
+            "options": {"color": "#38BDF8", "lineWidth": 2, "title": "RSI 14"},
+            "priceLines": [
+                {"price": 70, "color": "rgba(239, 68, 68, 0.7)", "lineWidth": 1, "lineStyle": 2, "axisLabelVisible": True, "title": "OB 70"},
+                {"price": 30, "color": "rgba(16, 185, 129, 0.7)", "lineWidth": 1, "lineStyle": 2, "axisLabelVisible": True, "title": "OS 30"},
+            ],
+        }
+    ]
 
-    # Configuração de ZOOM FLUIDO (Drag to Zoom + Scroll Zoom + Double-click Reset)
-    fig.update_layout(
-        template="plotly_dark",
-        paper_bgcolor="#0B0E14",
-        plot_bgcolor="#0F131C",
-        height=760,
-        dragmode="zoom",
-        hovermode="closest",
-        xaxis_rangeslider_visible=False,
-        margin=dict(l=15, r=210, t=40, b=15),
-        legend=dict(
-            orientation="h",
-            yanchor="bottom",
-            y=1.01,
-            xanchor="left",
-            x=0,
-            font=dict(family="JetBrains Mono", size=10),
-        ),
-    )
-    fig.update_xaxes(showgrid=True, gridcolor="#1A2234", fixedrange=False)
-    fig.update_yaxes(showgrid=True, gridcolor="#1A2234", side="right", fixedrange=False)
-    fig.update_yaxes(title_text="Preço (USD)", row=1, col=1)
-    fig.update_yaxes(title_text="Volume", row=2, col=1)
-
-    plotly_config = {
-        "scrollZoom": True,
-        "displayModeBar": True,
-        "displaylogo": False,
-        "modeBarButtonsToAdd": ["drawline", "eraseshape"],
+    chart_options_main = {
+        "height": 540,
+        "layout": {
+            "background": {"type": "solid", "color": "#0F131C"},
+            "textColor": "#94A3B8",
+            "fontFamily": "JetBrains Mono, monospace",
+        },
+        "grid": {
+            "vertLines": {"color": "#1A2234"},
+            "horzLines": {"color": "#1A2234"},
+        },
+        "crosshair": {"mode": 0},
+        "rightPriceScale": {
+            "borderColor": "#232C42",
+            "autoScale": True,
+            "scaleMargins": {"top": 0.12, "bottom": 0.20},
+        },
+        "timeScale": {
+            "borderColor": "#232C42",
+            "timeVisible": True,
+            "secondsVisible": False,
+            "rightOffset": 14,
+        },
+        "handleScroll": {"mouseWheel": True, "pressedMouseMove": True},
+        "handleScale": {"axisPressedMouseMove": True, "mouseWheel": True, "pinch": True},
     }
-    st.plotly_chart(fig, use_container_width=True, config=plotly_config)
+
+    chart_options_rsi = {
+        "height": 170,
+        "layout": {
+            "background": {"type": "solid", "color": "#0F131C"},
+            "textColor": "#94A3B8",
+            "fontFamily": "JetBrains Mono, monospace",
+        },
+        "grid": {
+            "vertLines": {"color": "#1A2234"},
+            "horzLines": {"color": "#1A2234"},
+        },
+        "rightPriceScale": {
+            "borderColor": "#232C42",
+            "autoScale": True,
+        },
+        "timeScale": {
+            "borderColor": "#232C42",
+            "timeVisible": True,
+            "secondsVisible": False,
+            "rightOffset": 14,
+        },
+    }
+
+    renderLightweightCharts(
+        [
+            {"chart": chart_options_main, "series": main_series},
+            {"chart": chart_options_rsi, "series": rsi_series},
+        ],
+        key=f"tv_chart_{symbol}_{tz_choice}_{show_trade_levels}_{sl_mult}_{tp_mult}_{exp_mult}_{entry_anchor}",
+    )
 
 with tab_scanner:
     st.markdown("#### 📡 MATRIZ DE MONITORAMENTO EM TEMPO REAL (15 CRIPTOS)")
