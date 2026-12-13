@@ -78,7 +78,7 @@ def upsert_supabase(symbol: str, df: pd.DataFrame) -> None:
         f"{SUPABASE_URL}/rest/v1/crypto_signals",
         headers={
             "apikey": SUPABASE_KEY,
-            "Authorization": f"Bearer {SUPABASE_KEY}",
+           
             "Content-Type": "application/json",
             "Prefer": "resolution=merge-duplicates",
         },
