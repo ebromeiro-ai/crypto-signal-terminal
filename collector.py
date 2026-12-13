@@ -7,8 +7,8 @@ SUPABASE_URL = os.environ["SUPABASE_URL"].rstrip("/")
 SUPABASE_KEY = os.environ["SUPABASE_SERVICE_KEY"]
 
 ASSETS = {
-    "BTC/USD": "XXBTZUSD",
-    "ETH/USD": "XETHZUSD",
+    "BTC/USD": "XBTUSD",
+    "ETH/USD": "ETHUSD",
     "SOL/USD": "SOLUSD",
 }
 
@@ -19,28 +19,27 @@ def compute_rsi(series: pd.Series, period: int = 14) -> pd.Series:
     loss = -delta.clip(upper=0)
     avg_gain = gain.ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
     avg_loss = loss.ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
-    rs = avg_gain / avg_loss.replace(0, float("nan"))
-    return (100 - (100 / (1 + rs))).fillna(50.0)
+    rs = avg_gain / avg_loss.replace(0, pd.NA)
+    rsi = 100 - (100 / (1 + rs))
+    return rsi.fillna(50.0)
 
 
 def fetch_kraken_ohlc(pair: str) -> pd.DataFrame:
-    resp = requests.get(
-        "https://api.kraken.com/0/public/OHLC",
-        params={"pair": pair, "interval": 60},
-        timeout=30,
-    )
+    url = "https://api.kraken.com/0/public/OHLC"
+    resp = requests.get(url, params={"pair": pair, "interval": 60}, timeout=20)
     resp.raise_for_status()
     payload = resp.json()
     if payload.get("error"):
         raise RuntimeError(f"Erro Kraken ({pair}): {payload['error']}")
 
-    result_key = next(k for k in payload["result"].keys() if k != "last")
+    result_key = [k for k in payload["result"].keys() if k != "last"][0]
     rows = payload["result"][result_key]
+
     df = pd.DataFrame(
         rows,
         columns=["time", "open", "high", "low", "close", "vwap", "volume", "count"],
     )
-    df["candle_time"] = pd.to_datetime(df["time"].astype(int), unit="s", utc=True)
+    df["candle_time"] = pd.to_datetime(df["time"], unit="s", utc=True)
     df["price"] = df["close"].astype(float)
     df = df.sort_values("candle_time").reset_index(drop=True)
 
@@ -48,15 +47,15 @@ def fetch_kraken_ohlc(pair: str) -> pd.DataFrame:
     df["ema_21"] = df["price"].ewm(span=21, adjust=False).mean()
     df["rsi_14"] = compute_rsi(df["price"], 14)
 
-    def classify(row) -> str:
-        if row["ema_9"] > row["ema_21"] and 50 <= row["rsi_14"] <= 70:
+    def classify(row):
+        if row["ema_9"] > row["ema_21"] and row["rsi_14"] < 70:
             return "COMPRA"
-        if row["ema_9"] < row["ema_21"] and 30 <= row["rsi_14"] <= 50:
+        if row["ema_9"] < row["ema_21"] and row["rsi_14"] > 30:
             return "VENDA"
         return "NEUTRO"
 
     df["signal"] = df.apply(classify, axis=1)
-    return df.iloc[-121:-1].copy()
+    return df.tail(120)
 
 
 def upsert_supabase(symbol: str, df: pd.DataFrame) -> None:
@@ -78,7 +77,7 @@ def upsert_supabase(symbol: str, df: pd.DataFrame) -> None:
         f"{SUPABASE_URL}/rest/v1/crypto_signals",
         headers={
             "apikey": SUPABASE_KEY,
-           
+            "Authorization": f"Bearer {SUPABASE_KEY}",
             "Content-Type": "application/json",
             "Prefer": "resolution=merge-duplicates",
         },
