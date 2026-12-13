@@ -28,7 +28,7 @@ st.markdown(
         border-right: 1px solid #1E2536;
     }
     .block-container {
-        padding-top: 1.1rem;
+        padding-top: 1.0rem;
         padding-bottom: 1.5rem;
         max-width: 98%;
     }
@@ -40,24 +40,24 @@ st.markdown(
         border: 1px solid #232C42;
         border-left: 4px solid #38BDF8;
         border-radius: 6px;
-        padding: 12px 18px;
-        margin-bottom: 12px;
+        padding: 10px 16px;
+        margin-bottom: 10px;
     }
     .inst-title {
         font-family: 'JetBrains Mono', monospace;
-        font-size: 1.15rem;
+        font-size: 1.10rem;
         font-weight: 700;
         letter-spacing: 0.06em;
         color: #F8FAFC;
     }
     .inst-sub {
-        font-size: 0.78rem;
+        font-size: 0.75rem;
         color: #94A3B8;
         margin-top: 2px;
     }
     .inst-badge {
         font-family: 'JetBrains Mono', monospace;
-        font-size: 0.75rem;
+        font-size: 0.74rem;
         background-color: #172033;
         border: 1px solid #2A3958;
         color: #38BDF8;
@@ -68,45 +68,45 @@ st.markdown(
         background-color: #111622;
         border: 1px solid #1E2638;
         border-radius: 6px;
-        padding: 12px 14px;
+        padding: 10px 12px;
         height: 100%;
     }
     .kpi-label {
-        font-size: 0.70rem;
+        font-size: 0.68rem;
         text-transform: uppercase;
-        letter-spacing: 0.08em;
+        letter-spacing: 0.07em;
         color: #8A99B5;
-        margin-bottom: 5px;
+        margin-bottom: 4px;
     }
     .kpi-value {
         font-family: 'JetBrains Mono', monospace;
-        font-size: 1.30rem;
+        font-size: 1.22rem;
         font-weight: 700;
         color: #F8FAFC;
     }
     .kpi-delta-pos {
         font-family: 'JetBrains Mono', monospace;
-        font-size: 0.78rem;
+        font-size: 0.75rem;
         color: #10B981;
-        margin-top: 4px;
+        margin-top: 3px;
     }
     .kpi-delta-neg {
         font-family: 'JetBrains Mono', monospace;
-        font-size: 0.78rem;
+        font-size: 0.75rem;
         color: #EF4444;
-        margin-top: 4px;
+        margin-top: 3px;
     }
     .kpi-delta-gold {
         font-family: 'JetBrains Mono', monospace;
-        font-size: 0.78rem;
+        font-size: 0.75rem;
         color: #F59E0B;
-        margin-top: 4px;
+        margin-top: 3px;
     }
     .kpi-delta-neu {
         font-family: 'JetBrains Mono', monospace;
-        font-size: 0.78rem;
+        font-size: 0.75rem;
         color: #94A3B8;
-        margin-top: 4px;
+        margin-top: 3px;
     }
     </style>
     """,
@@ -208,6 +208,18 @@ def load_institutional_ohlcv(kraken_pair: str) -> pd.DataFrame:
     tr3 = (df["low"] - df["close"].shift(1)).abs()
     df["atr_14"] = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1).ewm(alpha=1 / 14, adjust=False).mean()
 
+    # --- DECOMPOSIÇÃO INSTITUCIONAL DE VOLUME: FORÇA COMPRADORA VS. FORÇA VENDEDORA ---
+    candle_range = (df["high"] - df["low"]).replace(0, pd.NA)
+    buy_ratio = ((df["close"] - df["low"]) / candle_range).fillna(0.5).clip(0.0, 1.0)
+    sell_ratio = 1.0 - buy_ratio
+
+    df["buy_pct"] = buy_ratio * 100.0
+    df["sell_pct"] = sell_ratio * 100.0
+    df["buy_vol"] = df["volume"] * buy_ratio
+    df["sell_vol"] = df["volume"] * sell_ratio
+    df["vol_delta"] = df["buy_vol"] - df["sell_vol"]  # Saldo positivo = força compra; negativo = força venda
+    df["vol_ma20"] = df["volume"].rolling(20, min_periods=1).mean()
+
     def classify(row):
         if row["ema_9"] > row["ema_21"] and row["rsi_14"] < 70:
             return "COMPRA"
@@ -255,6 +267,10 @@ selected_label = st.sidebar.selectbox("Ativo Principal", list(ASSETS.keys()))
 symbol, kraken_pair = ASSETS[selected_label]
 
 tz_choice = st.sidebar.radio("Fuso Horário", ["Brasília (BRT)", "UTC"], horizontal=True)
+vol_mode = st.sidebar.radio(
+    "Modo do Painel de Volume",
+    ["Delta Força Compra vs Venda", "Volume Total + Média 20"],
+)
 
 st.sidebar.markdown("---")
 st.sidebar.markdown("### 🎯 NÍVEIS OPERACIONAIS & EXPANSÃO")
@@ -287,7 +303,6 @@ if st.sidebar.button("🔄 Sincronizar Terminal", use_container_width=True):
 df_full = load_institutional_ohlcv(kraken_pair)
 df_db = load_supabase_signals(symbol, limit=5)
 
-# Ajuste de timestamp para exibição em BRT (-3h) ou UTC no TradingView Engine
 tz_offset_sec = -3 * 3600 if tz_choice == "Brasília (BRT)" else 0
 df_full["chart_time"] = df_full["time"] + tz_offset_sec
 
@@ -345,8 +360,8 @@ st.markdown(
     f"""
     <div class="inst-header">
         <div>
-            <div class="inst-title">QUANTUM DESK // TRADINGVIEW ENGINE PRO</div>
-            <div class="inst-sub">MOTOR NATIVO WEBGL • SCROLL DO RATO PARA ZOOM • ARRASTAR PARA MOVER • ESCALA ELÁSTICA AUTOMÁTICA</div>
+            <div class="inst-title">QUANTUM DESK // TRADINGVIEW ENGINE + ORDER FLOW DELTA</div>
+            <div class="inst-sub">PAINEL 1: PREÇO & PROJEÇÕES • PAINEL 2: FORÇA DE COMPRA VS. VENDA (DELTA) • PAINEL 3: RSI (14)</div>
         </div>
         <div class="inst-badge">● LIVE FEED | {db_status}</div>
     </div>
@@ -357,6 +372,9 @@ st.markdown(
 # --- 6 CARDS KPI ---
 delta_class = "kpi-delta-pos" if delta_1h >= 0 else "kpi-delta-neg"
 run_class = "kpi-delta-pos" if pts_since_entry >= 0 else "kpi-delta-neg"
+buy_p = float(latest["buy_pct"])
+sell_p = float(latest["sell_pct"])
+force_class = "kpi-delta-pos" if buy_p >= sell_p else "kpi-delta-neg"
 
 c1, c2, c3, c4, c5, c6 = st.columns(6)
 with c1:
@@ -374,6 +392,17 @@ with c2:
     st.markdown(
         f"""
         <div class="kpi-card">
+            <div class="kpi-label">FORÇA DE FLUXO (CANDLE 1H)</div>
+            <div class="kpi-value">{buy_p:.0f}% C / {sell_p:.0f}% V</div>
+            <div class="{force_class}">DELTA: {latest['vol_delta']:+,.2f} un.</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+with c3:
+    st.markdown(
+        f"""
+        <div class="kpi-card">
             <div class="kpi-label">ENTRADA ({side_label})</div>
             <div class="kpi-value" style="color:#38BDF8;">${entry_price:,.4f}</div>
             <div class="{run_class}">ANDOU: {pts_since_entry:+,.4f} pts</div>
@@ -381,7 +410,7 @@ with c2:
         """,
         unsafe_allow_html=True,
     )
-with c3:
+with c4:
     st.markdown(
         f"""
         <div class="kpi-card">
@@ -392,7 +421,7 @@ with c3:
         """,
         unsafe_allow_html=True,
     )
-with c4:
+with c5:
     st.markdown(
         f"""
         <div class="kpi-card">
@@ -403,7 +432,7 @@ with c4:
         """,
         unsafe_allow_html=True,
     )
-with c5:
+with c6:
     st.markdown(
         f"""
         <div class="kpi-card">
@@ -414,29 +443,16 @@ with c5:
         """,
         unsafe_allow_html=True,
     )
-with c6:
-    total_proj_pts = abs(exp_price - entry_price)
-    total_proj_pct = (total_proj_pts / entry_price) * 100
-    st.markdown(
-        f"""
-        <div class="kpi-card">
-            <div class="kpi-label">AMPLITUDE TOTAL PROJEÇÃO</div>
-            <div class="kpi-value">{total_proj_pts:,.4f} pts</div>
-            <div class="kpi-delta-neu">ALVO TOTAL: +{total_proj_pct:.2f}% DA ENTRADA</div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
 
-st.markdown("<div style='height: 10px;'></div>", unsafe_allow_html=True)
+st.markdown("<div style='height: 8px;'></div>", unsafe_allow_html=True)
 
 # --- ABAS DO TERMINAL ---
 tab_chart, tab_scanner, tab_risk = st.tabs(
-    ["📈 GRÁFICO TRADINGVIEW PRO (ZOOM NATIVO)", "📡 SCANNER MULTI-ATIVOS (15 CRIPTOS)", "🛡️ CALCULADORA DE RISCO & SIZING"]
+    ["📈 GRÁFICO TRADINGVIEW + FORÇA DE COMPRA/VENDA", "📡 SCANNER MULTI-ATIVOS (15 CRIPTOS)", "🛡️ CALCULADORA DE RISCO & SIZING"]
 )
 
 with tab_chart:
-    # Preparação das séries no formato nativo TradingView Lightweight Charts
+    # 1. Séries do Painel Principal (100% dedicado ao Preço + Médias + Níveis)
     candles_data = [
         {
             "time": int(row["chart_time"]),
@@ -453,18 +469,6 @@ with tab_chart:
     ema50_data = [{"time": int(r["chart_time"]), "value": round(float(r["ema_50"]), 4)} for _, r in df_full.iterrows()]
     vwap_data = [{"time": int(r["chart_time"]), "value": round(float(r["vwap"]), 4)} for _, r in df_full.iterrows()]
 
-    volume_data = [
-        {
-            "time": int(r["chart_time"]),
-            "value": round(float(r["volume"]), 4),
-            "color": "rgba(16, 185, 129, 0.45)" if r["close"] >= r["open"] else "rgba(239, 68, 68, 0.45)",
-        }
-        for _, r in df_full.iterrows()
-    ]
-
-    rsi_data = [{"time": int(r["chart_time"]), "value": round(float(r["rsi_14"]), 2)} for _, r in df_full.iterrows()]
-
-    # Marcadores nativos nas viradas de sinal
     markers = []
     if show_flips:
         for _, r in df_full.iterrows():
@@ -489,7 +493,6 @@ with tab_chart:
                     }
                 )
 
-    # Linhas horizontais presas à régua de preços (Entrada, SL, TP, Expansão)
     price_lines = []
     if show_trade_levels:
         price_lines = [
@@ -527,7 +530,6 @@ with tab_chart:
             },
         ]
 
-    # Séries do Painel 1 (Preço + Médias + Volume)
     main_series = [
         {
             "type": "Candlestick",
@@ -572,19 +574,79 @@ with tab_chart:
             }
         )
 
-    main_series.append(
-        {
-            "type": "Histogram",
-            "data": volume_data,
-            "options": {
-                "priceFormat": {"type": "volume"},
-                "priceScaleId": "volume",
-                "scaleMargins": {"top": 0.82, "bottom": 0},
+    # 2. Séries do Painel 2 (Separado: Força Compradora vs. Vendedora / Volume Delta)
+    if vol_mode == "Delta Força Compra vs Venda":
+        delta_bars = [
+            {
+                "time": int(r["chart_time"]),
+                "value": round(float(r["vol_delta"]), 4),
+                "color": "#10B981" if r["vol_delta"] >= 0 else "#EF4444",
+            }
+            for _, r in df_full.iterrows()
+        ]
+        cum_delta = df_full["vol_delta"].rolling(14, min_periods=1).mean()
+        delta_trend = [
+            {"time": int(r["chart_time"]), "value": round(float(val), 4)}
+            for (_, r), val in zip(df_full.iterrows(), cum_delta)
+        ]
+        volume_series = [
+            {
+                "type": "Histogram",
+                "data": delta_bars,
+                "options": {
+                    "title": "DELTA COMPRA/VENDA",
+                    "priceFormat": {"type": "volume"},
+                },
+                "priceLines": [
+                    {
+                        "price": 0,
+                        "color": "rgba(226, 232, 240, 0.35)",
+                        "lineWidth": 1,
+                        "lineStyle": 2,
+                        "axisLabelVisible": False,
+                        "title": "EQUILÍBRIO",
+                    }
+                ],
             },
-        }
-    )
+            {
+                "type": "Line",
+                "data": delta_trend,
+                "options": {
+                    "color": "#F59E0B",
+                    "lineWidth": 2,
+                    "title": "FLUXO LÍQUIDO (14H)",
+                    "priceLineVisible": False,
+                },
+            },
+        ]
+    else:
+        total_bars = [
+            {
+                "time": int(r["chart_time"]),
+                "value": round(float(r["volume"]), 4),
+                "color": "rgba(16, 185, 129, 0.75)" if r["buy_pct"] >= 50 else "rgba(239, 68, 68, 0.75)",
+            }
+            for _, r in df_full.iterrows()
+        ]
+        vol_ma_line = [
+            {"time": int(r["chart_time"]), "value": round(float(r["vol_ma20"]), 4)}
+            for _, r in df_full.iterrows()
+        ]
+        volume_series = [
+            {
+                "type": "Histogram",
+                "data": total_bars,
+                "options": {"title": "VOLUME", "priceFormat": {"type": "volume"}},
+            },
+            {
+                "type": "Line",
+                "data": vol_ma_line,
+                "options": {"color": "#F59E0B", "lineWidth": 2, "title": "MÉDIA VOL 20", "priceLineVisible": False},
+            },
+        ]
 
-    # Painel 2 (RSI 14 sincronizado)
+    # 3. Séries do Painel 3 (RSI 14)
+    rsi_data = [{"time": int(r["chart_time"]), "value": round(float(r["rsi_14"]), 2)} for _, r in df_full.iterrows()]
     rsi_series = [
         {
             "type": "Line",
@@ -597,62 +659,67 @@ with tab_chart:
         }
     ]
 
+    base_layout = {
+        "background": {"type": "solid", "color": "#0F131C"},
+        "textColor": "#94A3B8",
+        "fontFamily": "JetBrains Mono, monospace",
+    }
+    base_grid = {
+        "vertLines": {"color": "#1A2234"},
+        "horzLines": {"color": "#1A2234"},
+    }
+    base_time = {
+        "borderColor": "#232C42",
+        "timeVisible": True,
+        "secondsVisible": False,
+        "rightOffset": 14,
+    }
+
     chart_options_main = {
-        "height": 540,
-        "layout": {
-            "background": {"type": "solid", "color": "#0F131C"},
-            "textColor": "#94A3B8",
-            "fontFamily": "JetBrains Mono, monospace",
-        },
-        "grid": {
-            "vertLines": {"color": "#1A2234"},
-            "horzLines": {"color": "#1A2234"},
-        },
+        "height": 440,
+        "layout": base_layout,
+        "grid": base_grid,
         "crosshair": {"mode": 0},
         "rightPriceScale": {
             "borderColor": "#232C42",
             "autoScale": True,
-            "scaleMargins": {"top": 0.12, "bottom": 0.20},
+            "scaleMargins": {"top": 0.10, "bottom": 0.10},
         },
-        "timeScale": {
-            "borderColor": "#232C42",
-            "timeVisible": True,
-            "secondsVisible": False,
-            "rightOffset": 14,
-        },
+        "timeScale": base_time,
         "handleScroll": {"mouseWheel": True, "pressedMouseMove": True},
         "handleScale": {"axisPressedMouseMove": True, "mouseWheel": True, "pinch": True},
     }
 
+    chart_options_vol = {
+        "height": 155,
+        "layout": base_layout,
+        "grid": base_grid,
+        "rightPriceScale": {
+            "borderColor": "#232C42",
+            "autoScale": True,
+            "scaleMargins": {"top": 0.12, "bottom": 0.12},
+        },
+        "timeScale": base_time,
+    }
+
     chart_options_rsi = {
-        "height": 170,
-        "layout": {
-            "background": {"type": "solid", "color": "#0F131C"},
-            "textColor": "#94A3B8",
-            "fontFamily": "JetBrains Mono, monospace",
-        },
-        "grid": {
-            "vertLines": {"color": "#1A2234"},
-            "horzLines": {"color": "#1A2234"},
-        },
+        "height": 140,
+        "layout": base_layout,
+        "grid": base_grid,
         "rightPriceScale": {
             "borderColor": "#232C42",
             "autoScale": True,
         },
-        "timeScale": {
-            "borderColor": "#232C42",
-            "timeVisible": True,
-            "secondsVisible": False,
-            "rightOffset": 14,
-        },
+        "timeScale": base_time,
     }
 
     renderLightweightCharts(
         [
             {"chart": chart_options_main, "series": main_series},
+            {"chart": chart_options_vol, "series": volume_series},
             {"chart": chart_options_rsi, "series": rsi_series},
         ],
-        key=f"tv_chart_{symbol}_{tz_choice}_{show_trade_levels}_{sl_mult}_{tp_mult}_{exp_mult}_{entry_anchor}",
+        key=f"tv_3pane_{symbol}_{tz_choice}_{vol_mode}_{show_trade_levels}_{sl_mult}_{tp_mult}_{exp_mult}_{entry_anchor}",
     )
 
 with tab_scanner:
